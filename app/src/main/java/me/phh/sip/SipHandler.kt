@@ -1235,7 +1235,8 @@ fun setRequestCallback(method: SipMethod, cb: (SipRequest) -> Int) {
         }
         val transientSipReconnect =
             lowerReason.contains("sip socket lost") ||
-                lowerReason.contains("sip transport lost")
+                lowerReason.contains("sip transport lost") ||
+                lowerReason.contains("periodic register")
         val imsAccessTechOnlyHandover =
             lowerReason.contains("ims link changed") &&
                 lowerReason.contains("techchanged=true") &&
@@ -3336,6 +3337,24 @@ fun onWfcDisabled(reason: String) {
     }
 
     fun registerCallback(response: SipResponse): Boolean {
+        if (SipRegisterRefreshResponsePolicy.requiresFreshAkaReauth(response)) {
+            registerRefreshRetryAttempted.set(false)
+            registerRefreshRetryGeneration.incrementAndGet()
+            releaseRegisterRefreshRetryWakeLock("REGISTER refresh challenged with 401")
+            Rlog.w(
+                TAG,
+                "Periodic REGISTER refresh challenged with fresh 401 AKA nonce; " +
+                    "re-authenticating immediately without dropping framework IMS state",
+            )
+            myHandler.post {
+                val reason = "periodic REGISTER refresh 401 re-authentication"
+                if (shouldReconnectAfterSipTransportLoss(reason)) {
+                    reconnectIms(reason, delayMs = 0L)
+                }
+            }
+            return false
+        }
+
         when (
             SipRegisterRefreshResponsePolicy.action(
                 statusCode = response.statusCode,

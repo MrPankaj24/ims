@@ -12,6 +12,11 @@ internal object SipRegisterRefreshResponsePolicy {
     private const val MIN_RETRY_DELAY_MS = 1_000L
     private const val MAX_RETRY_DELAY_MS = 8_000L
 
+    fun requiresFreshAkaReauth(response: SipResponse): Boolean =
+        response.statusCode == 401 &&
+            response.headers["www-authenticate"]
+                ?.any { it.contains("nonce=", ignoreCase = true) } == true
+
     fun action(
         statusCode: Int,
         sentOnRecoveredFlow: Boolean,

@@ -74,4 +74,16 @@ class SipRegisterRefreshResponsePolicyTest {
             SipRegisterRefreshResponsePolicy.retryDelayMs(response("60")),
         )
     }
+
+    @Test
+    fun `401 with nonce triggers immediate fresh AKA re-authentication`() {
+        val challenged = SipResponse(
+            401,
+            "Unauthorized",
+            mapOf("www-authenticate" to listOf("Digest realm=\"ims\", nonce=\"abc=\", algorithm=AKAv1-MD5")),
+        )
+        val unchallenged = SipResponse(401, "Unauthorized", emptyMap())
+        require(SipRegisterRefreshResponsePolicy.requiresFreshAkaReauth(challenged))
+        require(!SipRegisterRefreshResponsePolicy.requiresFreshAkaReauth(unchallenged))
+    }
 }
