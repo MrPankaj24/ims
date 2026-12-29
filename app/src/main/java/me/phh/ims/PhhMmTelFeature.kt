@@ -20,6 +20,7 @@ import android.telephony.ims.feature.ImsFeature
 import android.telephony.ims.stub.ImsCallSessionImplBase
 import android.telephony.ims.stub.ImsMultiEndpointImplBase
 import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_LTE
+import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_NR
 import android.telephony.ims.stub.ImsSmsImplBase
 import android.telephony.ims.stub.ImsUtImplBase
 import java.util.concurrent.Executors
@@ -206,6 +207,11 @@ class PhhMmTelFeature(
         }
         syncSipHandlerVoiceCapability("framework capability change")
         notifyEnabledMmTelCapabilitiesChanged("framework capability change")
+        val touchedNrCapability = request.capabilitiesToEnable.any { it.radioTech == REGISTRATION_TECH_NR } ||
+            request.capabilitiesToDisable.any { it.radioTech == REGISTRATION_TECH_NR }
+        if (touchedNrCapability && this::sipHandler.isInitialized) {
+            sipHandler.refreshCellularRegistrationTech("framework NR capability change")
+        }
     }
 
     override fun queryCapabilityConfiguration(capability: Int, radioTech: Int): Boolean {
@@ -968,6 +974,7 @@ class PhhMmTelFeature(
         return when (registrationTech) {
             REGISTRATION_TECH_IWLAN -> TelephonyManager.NETWORK_TYPE_IWLAN
             REGISTRATION_TECH_LTE -> TelephonyManager.NETWORK_TYPE_LTE
+            REGISTRATION_TECH_NR -> TelephonyManager.NETWORK_TYPE_NR
             else -> TelephonyManager.NETWORK_TYPE_UNKNOWN
         }
     }
@@ -1077,6 +1084,11 @@ class PhhMmTelFeature(
         val imsService = PhhImsService.Companion.instance!!
         sipHandlerSubId = subId
         sipHandler = SipHandler(imsService, slotId, subId)
+        sipHandler.nrVoiceCapabilityProvider = {
+            configuredCapabilitiesForRadioTech(REGISTRATION_TECH_NR)?.let {
+                (it and MmTelCapabilities.CAPABILITY_TYPE_VOICE) != 0
+            }
+        }
 sipHandler.imsFailureCallback = {
             sipRegistrationReadyForCapabilities = false
             imsService.getRegistrationForSubscription(slotId, subId).onDeregistered(null)

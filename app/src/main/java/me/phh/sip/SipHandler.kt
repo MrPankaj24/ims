@@ -12,6 +12,7 @@ import android.telephony.Rlog
 import android.telephony.TelephonyManager
 import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN
 import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_LTE
+import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_NR
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -619,6 +620,7 @@ private val smsHandler = SipSmsHandler(
         extras: Map<String, String>,
         held: Boolean,
     ) -> Unit)? = null
+    var nrVoiceCapabilityProvider: (() -> Boolean?)? = null
 
 
     private fun unregisterImsNetworkCallback(reason: String) {
@@ -796,7 +798,7 @@ fun setRequestCallback(method: SipMethod, cb: (SipRequest) -> Int) {
             convergenceWindow = elapsedMs in 0L..IWLAN_CONVERGENCE_OUTGOING_CALL_GUARD_MS,
             wifiOnly = wfcSubscriptionSettingMonitor.isWifiOnly(),
             wifiPreferredOrOnly = wfcSubscriptionSettingMonitor.isWifiPreferredOrOnly(),
-            registeredOverLte = imsRegistrationTech == REGISTRATION_TECH_LTE,
+            registeredOverLte = ImsNetworkState.isCellularRegistrationTech(imsRegistrationTech),
             registeredOverIwlan = imsRegistrationTech == REGISTRATION_TECH_IWLAN,
         )
     }
@@ -949,9 +951,61 @@ fun setRequestCallback(method: SipMethod, cb: (SipRequest) -> Int) {
     private fun registrationTechName(tech: Int): String =
         ImsNetworkState.registrationTechName(tech)
 
+    private fun isNrVoiceRegistrationAllowed(): Boolean {
+        if (!carrierSettings.voiceEnabled(REGISTRATION_TECH_NR)) {
+            return false
+        }
+        return nrVoiceCapabilityProvider?.invoke() != false
+    }
+
     private fun detectRegistrationTech(lp: LinkProperties): Int {
         val currentNetwork = if (this::network.isInitialized) network else null
-        return ImsNetworkState.detectRegistrationTech(connectivityManager, currentNetwork, lp)
+        return ImsNetworkState.detectRegistrationTech(
+            connectivityManager = connectivityManager,
+            network = currentNetwork,
+            lp = lp,
+            telephonyManager = subTelephonyManager,
+            nrVoiceAllowed = isNrVoiceRegistrationAllowed(),
+        )
+    }
+
+    fun refreshCellularRegistrationTech(reason: String) {
+        myHandler.post {
+            if (!imsReady || reconnectController.isReconnecting() || !this::network.isInitialized) {
+                return@post
+            }
+            val currentNetwork = network
+            val lp = try {
+                connectivityManager.getLinkProperties(currentNetwork)
+            } catch (_: Throwable) {
+                null
+            } ?: return@post
+
+            val newTech = detectRegistrationTech(lp)
+            if (newTech == imsRegistrationTech ||
+                !ImsNetworkState.isCellularRegistrationTech(imsRegistrationTech) ||
+                !ImsNetworkState.isCellularRegistrationTech(newTech)
+            ) {
+                return@post
+            }
+
+            if (hasActiveOrPendingCallForImsReconnectDeferral()) {
+                val deferredReason = "cellular registration tech changed during call ($reason): " +
+                    "oldTech=${registrationTechName(imsRegistrationTech)} " +
+                    "newTech=${registrationTechName(newTech)}"
+                pendingImsReconnectAfterActiveCallReason = deferredReason
+                Rlog.w(TAG, "Deferring cellular IMS tech reconnect while call is active/pending: $deferredReason")
+                return@post
+            }
+
+            reconnectIms(
+                "cellular registration tech changed ($reason): " +
+                    "oldTech=${registrationTechName(imsRegistrationTech)} " +
+                    "newTech=${registrationTechName(newTech)} interface=${lp.interfaceName}",
+                currentNetwork,
+                delayMs = 3_000L,
+            )
+        }
     }
 
     private fun refreshRegistrationTechFromCurrentLink(reason: String) {
@@ -2956,6 +3010,7 @@ fun onWfcDisabled(reason: String) {
 
         if (isCurrentImsNetwork) {
             imsTransportGuard.onCapabilitiesChanged(changedNetwork, networkCapabilities)
+            refreshCellularRegistrationTech("IMS network capabilities changed")
         }
 
         if (
@@ -3100,7 +3155,7 @@ fun onWfcDisabled(reason: String) {
                 delayMs = if (
                     techChanged &&
                         oldRegistrationTech == REGISTRATION_TECH_IWLAN &&
-                        newRegistrationTech == REGISTRATION_TECH_LTE
+                        ImsNetworkState.isCellularRegistrationTech(newRegistrationTech)
                 ) 6_000L else 1_000L,
             )
         }
@@ -3216,7 +3271,7 @@ fun onWfcDisabled(reason: String) {
         val snapshot = currentWfcImsAccessSnapshot()
         if (!WfcImsAccessPolicy.shouldWarnAboutCellularImsMismatch(
                 snapshot = snapshot,
-                registeredOverLte = imsRegistrationTech == REGISTRATION_TECH_LTE,
+                registeredOverLte = ImsNetworkState.isCellularRegistrationTech(imsRegistrationTech),
             )
         ) {
             return

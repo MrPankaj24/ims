@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.telephony.AccessNetworkConstants
+import android.telephony.NetworkRegistrationInfo
 import android.telephony.Rlog
 import android.telephony.TelephonyManager
 import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN
@@ -24,6 +26,9 @@ internal sealed class ImsNetworkEndpointResolution {
 }
 
 internal object ImsNetworkState {
+    fun isCellularRegistrationTech(tech: Int): Boolean =
+        tech == REGISTRATION_TECH_LTE || tech == REGISTRATION_TECH_NR
+
     fun registrationTechName(tech: Int): String =
         when (tech) {
             REGISTRATION_TECH_IWLAN -> "IWLAN"
@@ -32,10 +37,57 @@ internal object ImsNetworkState {
             else -> "unknown($tech)"
         }
 
+    fun detectCellularRegistrationTech(
+        psWwanRegistered: Boolean?,
+        psWwanRat: Int,
+        dataNetworkType: Int,
+        nrVoiceAllowed: Boolean,
+        nrVopsSupported: Boolean? = null,
+    ): Int {
+        if (!nrVoiceAllowed) {
+            return REGISTRATION_TECH_LTE
+        }
+
+        if (psWwanRegistered != null) {
+            val onRegisteredNrSa =
+                psWwanRegistered && psWwanRat == TelephonyManager.NETWORK_TYPE_NR
+            return if (onRegisteredNrSa && nrVopsSupported != false) {
+                REGISTRATION_TECH_NR
+            } else {
+                REGISTRATION_TECH_LTE
+            }
+        }
+
+        return if (dataNetworkType == TelephonyManager.NETWORK_TYPE_NR && nrVopsSupported != false) {
+            REGISTRATION_TECH_NR
+        } else {
+            REGISTRATION_TECH_LTE
+        }
+    }
+
+    private fun readNrVopsSupported(registration: NetworkRegistrationInfo?): Boolean? {
+        if (registration == null) return null
+        return try {
+            val dataSpecificInfo = registration.javaClass
+                .getMethod("getDataSpecificInfo")
+                .invoke(registration) ?: return null
+            val vopsSupportInfo = dataSpecificInfo.javaClass
+                .getMethod("getVopsSupportInfo")
+                .invoke(dataSpecificInfo) ?: return null
+            vopsSupportInfo.javaClass
+                .getMethod("isVopsSupported")
+                .invoke(vopsSupportInfo) as? Boolean
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun detectRegistrationTech(
         connectivityManager: ConnectivityManager,
         network: Network?,
         lp: LinkProperties,
+        telephonyManager: TelephonyManager? = null,
+        nrVoiceAllowed: Boolean = false,
     ): Int {
         val iface = lp.interfaceName ?: ""
         if (iface.startsWith("ipsec", ignoreCase = true)) {
@@ -52,11 +104,36 @@ internal object ImsNetworkState {
             null
         }
 
-        return if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
-            REGISTRATION_TECH_IWLAN
-        } else {
-            REGISTRATION_TECH_LTE
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+            return REGISTRATION_TECH_IWLAN
         }
+
+        if (!nrVoiceAllowed || telephonyManager == null) {
+            return REGISTRATION_TECH_LTE
+        }
+
+        val psWwanRegistration = try {
+            telephonyManager.serviceState?.getNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+            )
+        } catch (_: Throwable) {
+            null
+        }
+
+        val dataRat = try {
+            telephonyManager.dataNetworkType
+        } catch (_: Throwable) {
+            TelephonyManager.NETWORK_TYPE_UNKNOWN
+        }
+
+        return detectCellularRegistrationTech(
+            psWwanRegistered = psWwanRegistration?.isNetworkRegistered,
+            psWwanRat = psWwanRegistration?.accessNetworkTechnology ?: TelephonyManager.NETWORK_TYPE_UNKNOWN,
+            dataNetworkType = dataRat,
+            nrVoiceAllowed = nrVoiceAllowed,
+            nrVopsSupported = readNrVopsSupported(psWwanRegistration),
+        )
     }
 
     fun getPcscfServers(
