@@ -36,6 +36,27 @@ class SipAccessNetworkHeadersTest {
     }
 
     @Test
+    fun `NR headers format 6-digit TAC and 9-digit NCI per 3GPP TS 24_229`() {
+        val headers = SipAccessNetworkHeaders.nrHeaders(
+            mcc = "405",
+            mnc = "861",
+            tac = 0x001100,
+            nci = 0x3b9302024L,
+            isTdd = true,
+            visitedNetworkId = "ims.mnc861.mcc405.3gppnetwork.org",
+        )
+
+        require(
+            headers["P-Access-Network-Info"] == listOf(
+                "3GPP-NR-TDD;utran-cell-id-3gpp=4058610011003b9302024",
+            ),
+        )
+        require(
+            headers["P-Visited-Network-ID"] == listOf("\"ims.mnc861.mcc405.3gppnetwork.org\""),
+        )
+    }
+
+    @Test
     fun `visited network header is independently optional`() {
         val headers = SipAccessNetworkHeaders.lteHeaders(
             mcc = "001",

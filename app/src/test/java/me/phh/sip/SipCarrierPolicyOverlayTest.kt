@@ -205,4 +205,41 @@ class SipCarrierPolicyOverlayTest {
 
         require(resolved.isFallbackEmergencyDialString("911"))
     }
+
+    @Test
+    fun `xml selector matches mno across multiple carrier PLMNs`() {
+        require(
+            SipCarrierPolicyXml.matchesSelector(
+                selectorMccMnc = "405861",
+                selectorCarrierId = null,
+                selectorMno = "RJIL_IN",
+                matchAny = true,
+                targetMccMnc = "405874",
+                targetCarrierId = -1,
+                targetMno = "RJIL_IN",
+            ),
+        )
+        require(
+            SipCarrierPolicyXml.matchesSelector(
+                selectorMccMnc = "405861",
+                selectorCarrierId = null,
+                selectorMno = "RJIL_IN",
+                matchAny = true,
+                targetMccMnc = "405861",
+                targetCarrierId = -1,
+                targetMno = "",
+            ),
+        )
+        require(
+            !SipCarrierPolicyXml.matchesSelector(
+                selectorMccMnc = "405861",
+                selectorCarrierId = null,
+                selectorMno = "RJIL_IN",
+                matchAny = true,
+                targetMccMnc = "404010",
+                targetCarrierId = -1,
+                targetMno = "AIRTEL_IN",
+            ),
+        )
+    }
 }

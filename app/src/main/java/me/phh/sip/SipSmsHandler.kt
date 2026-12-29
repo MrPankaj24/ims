@@ -128,12 +128,15 @@ internal class SipSmsHandler(
         return true
     }
 
-    private fun failPendingOutgoingSmsForSipResponse(callId: String, response: SipResponse) {
-        val pending = smsLock.withLock {
+    private fun removePendingOutgoingSmsByCallId(callId: String): PendingOutgoingSms? =
+        smsLock.withLock {
             pendingOutgoingSmsByCallId.remove(callId)?.also {
                 pendingOutgoingSmsByRef.remove(it.ref)
             }
-        } ?: return
+        }
+
+    private fun failPendingOutgoingSmsForSipResponse(callId: String, response: SipResponse) {
+        val pending = removePendingOutgoingSmsByCallId(callId) ?: return
 
         Rlog.w(
             tag,
@@ -291,6 +294,7 @@ internal class SipSmsHandler(
         ref: Int,
         successCb: (() -> Unit),
         failCb: (() -> Unit),
+        attempt: Int = 0,
     ) {
         if (!carrierSettings.smsIpEnabled(registrationTechProvider())) {
             Rlog.w(tag, "Carrier profile disables SMS over IMS on this access")
@@ -462,6 +466,28 @@ internal class SipSmsHandler(
                 resp.statusCode < 200 -> false
 
                 else -> {
+                    val retryDecision = SipSmsRetryPolicy.decide(resp, attempt)
+                    if (retryDecision.shouldRetry) {
+                        val pending = removePendingOutgoingSmsByCallId(callId)
+                        if (pending != null) {
+                            Rlog.w(
+                                tag,
+                                "Transient SIP SMS failure status=${resp.statusCode} ref=${pending.ref}; " +
+                                    "retrying once after ${retryDecision.delayMs}ms",
+                            )
+                            timeoutScheduler(retryDecision.delayMs) {
+                                sendSms(
+                                    smsSmsc = smsSmsc,
+                                    pdu = pdu,
+                                    ref = ref,
+                                    successCb = successCb,
+                                    failCb = failCb,
+                                    attempt = attempt + 1,
+                                )
+                            }
+                            return@responseCallbackSetter true
+                        }
+                    }
                     failPendingOutgoingSmsForSipResponse(callId, resp)
                     true
                 }

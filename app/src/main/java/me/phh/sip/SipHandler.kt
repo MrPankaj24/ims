@@ -492,6 +492,7 @@ class SipHandler(
     
     private var imsNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private val sipReaderGeneration = AtomicInteger(0)
+    private val networkLossDeregisterGeneration = AtomicInteger(0)
     private val imsTransportGuard by lazy {
         ImsTransportGuard(
             TAG,
@@ -937,6 +938,7 @@ fun setRequestCallback(method: SipMethod, cb: (SipRequest) -> Int) {
     }
 
     private fun markImsReady(reason: String) {
+        networkLossDeregisterGeneration.incrementAndGet()
         if (imsReady) return
         Rlog.d(TAG, "IMS registration ready: $reason")
         imsReady = true
@@ -1224,9 +1226,6 @@ fun setRequestCallback(method: SipMethod, cb: (SipRequest) -> Int) {
         if (!imsReady || !this::network.isInitialized) {
             return false
         }
-        if (newNetwork != null && newNetwork != network) {
-            return false
-        }
 
         val lowerReason = reason.lowercase()
         if (lowerReason.contains("retry after failed") ||
@@ -1243,32 +1242,41 @@ fun setRequestCallback(method: SipMethod, cb: (SipRequest) -> Int) {
                 lowerReason.contains("networkchanged=false") &&
                 lowerReason.contains("localchanged=false") &&
                 lowerReason.contains("pcscfchanged=false")
+        val replacementLinkReadyHandover =
+            lowerReason.contains("new ims network available") ||
+                lowerReason.contains("ims link changed")
 
-        if (!transientSipReconnect && !imsAccessTechOnlyHandover) {
-            return false
-        }
-
-        val stableFrameworkRegistrationReason =
-            if (imsAccessTechOnlyHandover) {
-                "IMS access tech-only handover"
-            } else {
-                "transient SIP reconnect"
-            }
-
+        val targetNetwork = newNetwork ?: network
         val lp = try {
-            connectivityManager.getLinkProperties(network)
+            connectivityManager.getLinkProperties(targetNetwork)
         } catch (_: Throwable) {
             null
         } ?: return false
 
-        if (getImsLocalAddress(lp) == null) {
+        val hasLocalAddr = getImsLocalAddress(lp) != null
+        val hasPcscf = getPcscfServers(lp).isNotEmpty()
+        val keepForReplacementReadyLink =
+            replacementLinkReadyHandover && hasLocalAddr && hasPcscf
+
+        if (!transientSipReconnect && !imsAccessTechOnlyHandover && !keepForReplacementReadyLink) {
             return false
         }
+
+        if (!hasLocalAddr) {
+            return false
+        }
+
+        val stableFrameworkRegistrationReason =
+            when {
+                imsAccessTechOnlyHandover -> "IMS access tech-only handover"
+                keepForReplacementReadyLink -> "ready replacement IMS link handover"
+                else -> "transient SIP reconnect"
+            }
 
         Rlog.w(
             TAG,
             "Keeping framework IMS registration stable during $stableFrameworkRegistrationReason: " +
-                "$reason network=$network local=${getImsLocalAddress(lp)?.hostAddress} " +
+                "$reason network=$targetNetwork local=${getImsLocalAddress(lp)?.hostAddress} " +
                 "pcscfs=${getPcscfServers(lp).map { it.hostAddress }}",
         )
         return true
@@ -1303,6 +1311,7 @@ fun setRequestCallback(method: SipMethod, cb: (SipRequest) -> Int) {
             }
 
             reconnectController.invalidatePendingReconnects("SipHandler shutdown: $reason")
+            networkLossDeregisterGeneration.incrementAndGet()
             pendingImsReconnectAfterActiveCallReason = null
             imsNetworkRequestRestarter.invalidate("SipHandler shutdown: $reason")
             dropImsConnection("SipHandler shutdown: $reason")
@@ -2891,10 +2900,37 @@ fun onWfcDisabled(reason: String) {
                 Rlog.d(TAG, "Unregistering stale IMS NetworkCallback failed", t)
             }
             Rlog.w(TAG, "Current IMS network was lost; dropping SIP state")
+            val wasImsReady = imsReady
             val outgoingSetupFailure = outgoingCallSetupFailureForImsNetworkLoss()
+            val suppressImmediateDeregistration =
+                ImsNetworkAvailableDelayPolicy.shouldSuppressFrameworkDeregistrationOnNetworkLoss(
+                    wasImsReady = wasImsReady,
+                    hasActiveOrPendingCall = hasActiveOrPendingCallForImsReconnectDeferral(),
+                    hasOutgoingCallSetupFailure = outgoingSetupFailure != null,
+                )
             Rlog.w(TAG, "Invalidating IMS reconnect generation: current IMS network lost")
             reconnectController.invalidatePendingReconnects("IMS network state changed")
-            dropImsConnection("IMS network lost")
+            dropImsConnection(
+                "IMS network lost",
+                notifyFramework = !suppressImmediateDeregistration,
+            )
+            if (suppressImmediateDeregistration) {
+                val graceGeneration = networkLossDeregisterGeneration.incrementAndGet()
+                val graceMs = ImsNetworkAvailableDelayPolicy.NETWORK_LOSS_DEREGISTRATION_GRACE_MS
+                Rlog.w(
+                    TAG,
+                    "Deferring framework IMS deregistration for ${graceMs}ms during network loss recovery",
+                )
+                myHandler.postDelayed({
+                    if (networkLossDeregisterGeneration.get() == graceGeneration && !imsReady) {
+                        Rlog.w(
+                            TAG,
+                            "IMS did not recover within ${graceMs}ms after network loss; reporting deregistered",
+                        )
+                        imsFailureCallback?.invoke()
+                    }
+                }, graceMs)
+            }
             outgoingSetupFailure?.let { extras ->
                 Rlog.w(
                     TAG,
@@ -2903,7 +2939,7 @@ fun onWfcDisabled(reason: String) {
                 onCancelledCall?.invoke(Object(), "IMS network lost", extras)
             }
             abandonnedBecauseOfNoPcscf = true
-            scheduleImsNetworkRequestRestart("IMS network lost $lostNetwork", 1_000L)
+            scheduleImsNetworkRequestRestart("IMS network lost $lostNetwork", 500L)
         }
     }
 
@@ -2932,12 +2968,32 @@ fun onWfcDisabled(reason: String) {
     }
 
 
+    private fun availableNetworkSettleDelayMs(
+        availableNetwork: Network,
+        isInitialAttach: Boolean,
+    ): Long {
+        val lp = try {
+            connectivityManager.getLinkProperties(availableNetwork)
+        } catch (_: Throwable) {
+            null
+        }
+        val hasLocalAddr = lp != null && getImsLocalAddress(lp) != null
+        val hasPcscf = lp != null && getPcscfServers(lp).isNotEmpty()
+        return ImsNetworkAvailableDelayPolicy.settleDelayMs(
+            hasLocalAddress = hasLocalAddr,
+            hasPcscf = hasPcscf,
+            isInitialAttach = isInitialAttach,
+        )
+    }
+
     private fun handleImsNetworkAvailable(availableNetwork: Network) {
         Rlog.d(TAG, "Got IMS network ${imsDualSimDebugContext("network=$availableNetwork")}")
         if (!this::network.isInitialized) {
             network = availableNetwork
+            val delayMs = availableNetworkSettleDelayMs(availableNetwork, isInitialAttach = true)
+            Rlog.d(TAG, "Initial IMS connect settle delayMs=$delayMs")
             thread {
-                Thread.sleep(4000)
+                Thread.sleep(delayMs)
                 try {
                     connect()
                 } catch (e: Throwable) {
@@ -2946,10 +3002,11 @@ fun onWfcDisabled(reason: String) {
                 }
             }
         } else if (abandonnedBecauseOfNoPcscf || network != availableNetwork) {
+            val delayMs = availableNetworkSettleDelayMs(availableNetwork, isInitialAttach = false)
             reconnectIms(
                 "new IMS network available old=${network} new=$availableNetwork abandoned=$abandonnedBecauseOfNoPcscf",
                 availableNetwork,
-                delayMs = 4000L,
+                delayMs = delayMs,
             )
         } else {
             Rlog.d(TAG, "... already using this IMS network")

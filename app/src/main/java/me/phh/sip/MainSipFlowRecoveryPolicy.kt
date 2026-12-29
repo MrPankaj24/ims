@@ -14,9 +14,10 @@ internal data class MainSipFlowRecoveryState(
 )
 
 internal object MainSipFlowRecoveryPolicy {
-    // Recurrent carrier-driven closures arrive at about five minutes. Keep
-    // short-lived flow loss on the controlled full reconnect path.
-    const val MIN_RECOVERABLE_FLOW_AGE_MS = 4 * 60_000L
+    // Carrier/NAT idle closures under one minute indicate unstable transport;
+    // keep those on the controlled full reconnect path while recovering older
+    // flows in place without forcing full IMS re-registration.
+    const val MIN_RECOVERABLE_FLOW_AGE_MS = 60_000L
 
     fun isRecoverableFlowAge(flowAgeMs: Long): Boolean =
         flowAgeMs >= MIN_RECOVERABLE_FLOW_AGE_MS

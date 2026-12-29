@@ -9,6 +9,7 @@ import android.telephony.Rlog
 import android.telephony.TelephonyManager
 import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN
 import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_LTE
+import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_NR
 import java.net.Inet6Address
 import java.net.InetAddress
 
@@ -27,6 +28,7 @@ internal object ImsNetworkState {
         when (tech) {
             REGISTRATION_TECH_IWLAN -> "IWLAN"
             REGISTRATION_TECH_LTE -> "LTE"
+            REGISTRATION_TECH_NR -> "NR"
             else -> "unknown($tech)"
         }
 

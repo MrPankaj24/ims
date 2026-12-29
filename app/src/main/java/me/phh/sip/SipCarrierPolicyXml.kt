@@ -16,10 +16,35 @@ internal object SipCarrierPolicyXml {
         val overlay: SipCarrierPolicyOverlay,
     )
 
+    internal fun matchesSelector(
+        selectorMccMnc: String,
+        selectorCarrierId: Int?,
+        selectorMno: String,
+        matchAny: Boolean,
+        targetMccMnc: String,
+        targetCarrierId: Int,
+        targetMno: String,
+    ): Boolean {
+        val mccMatches = selectorMccMnc.isNotEmpty() && selectorMccMnc == targetMccMnc
+        val carrierIdMatches = selectorCarrierId != null &&
+            targetCarrierId >= 0 && selectorCarrierId == targetCarrierId
+        val mnoMatches = selectorMno.isNotEmpty() &&
+            targetMno.isNotEmpty() &&
+            selectorMno.equals(targetMno, ignoreCase = true)
+        return if (matchAny) {
+            mccMatches || carrierIdMatches || mnoMatches
+        } else {
+            (selectorMccMnc.isEmpty() || mccMatches) &&
+                (selectorCarrierId == null || carrierIdMatches) &&
+                (selectorMno.isEmpty() || mnoMatches)
+        }
+    }
+
     fun apply(
         context: Context,
         base: SipCarrierPolicy,
         carrierId: Int,
+        mnoName: String = "",
     ): SipCarrierPolicy {
         val selected = mutableListOf<SelectedOverlay>()
         val parser = context.resources.getXml(R.xml.sip_carrier_policies)
@@ -30,27 +55,29 @@ internal object SipCarrierPolicyXml {
                 if (event == XmlPullParser.START_TAG && parser.name == "carrier") {
                     val mccMnc = parser.attribute("mccmnc")?.trim().orEmpty()
                     val selectedCarrierId = parser.attribute("carrierId")?.toIntOrNull()
+                    val selectedMno = parser.attribute("mno")?.trim().orEmpty()
                     val matchAny = parser.attribute("match").equals("any", ignoreCase = true)
                     val name = parser.attribute("name").orEmpty().ifBlank {
-                        "mccmnc=$mccMnc carrierId=$selectedCarrierId"
+                        "mccmnc=$mccMnc carrierId=$selectedCarrierId mno=$selectedMno"
                     }
                     val overlay = readCarrierOverlay(parser)
-                    val mccMatches = mccMnc.isNotEmpty() && mccMnc == base.mccMnc
-                    val carrierIdMatches = selectedCarrierId != null &&
-                        carrierId >= 0 && selectedCarrierId == carrierId
-                    val selectorMatches = if (matchAny) {
-                        mccMatches || carrierIdMatches
-                    } else {
-                        (mccMnc.isEmpty() || mccMatches) &&
-                            (selectedCarrierId == null || carrierIdMatches)
-                    }
+                    val selectorMatches = matchesSelector(
+                        selectorMccMnc = mccMnc,
+                        selectorCarrierId = selectedCarrierId,
+                        selectorMno = selectedMno,
+                        matchAny = matchAny,
+                        targetMccMnc = base.mccMnc,
+                        targetCarrierId = carrierId,
+                        targetMno = mnoName,
+                    )
                     if (selectorMatches) {
                         selected += SelectedOverlay(
                             specificity = if (matchAny) {
                                 1
                             } else {
                                 (if (mccMnc.isNotEmpty()) 1 else 0) +
-                                    (if (selectedCarrierId != null) 1 else 0)
+                                    (if (selectedCarrierId != null) 1 else 0) +
+                                    (if (selectedMno.isNotEmpty()) 1 else 0)
                             },
                             order = order,
                             name = name,

@@ -6,6 +6,7 @@ import android.telephony.Rlog
 import android.telephony.TelephonyManager
 import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN
 import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_LTE
+import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_NR
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -327,6 +328,8 @@ data class SipCarrierPolicy(
             REGISTRATION_TECH_IWLAN -> "wifi" in supportedNetworks
             REGISTRATION_TECH_LTE ->
                 "lte" in supportedNetworks || "nr" in supportedNetworks
+            REGISTRATION_TECH_NR ->
+                "nr" in supportedNetworks || "lte" in supportedNetworks
             else -> true
         }
     }
@@ -378,6 +381,7 @@ data class SipCarrierPolicy(
         val paniValue = when (registrationTech) {
             REGISTRATION_TECH_IWLAN -> "IEEE-802.11"
             REGISTRATION_TECH_LTE -> "3GPP-E-UTRAN-FDD"
+            REGISTRATION_TECH_NR -> "3GPP-NR-TDD"
             else -> null
         }
 
@@ -749,6 +753,7 @@ data class SipCarrierSettings(
                 base = databaseRecord?.applyTo(SipCarrierPolicy.defaultFor(mcc, mnc))
                     ?: SipCarrierPolicy.defaultFor(mcc, mnc),
                 carrierId = carrierId,
+                mnoName = databaseRecord?.mapping?.mnoName.orEmpty(),
             )
             return SipCarrierSettings(
                 mcc = mcc,

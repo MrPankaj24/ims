@@ -57,8 +57,8 @@
         </string-array>
     </carrier>
 
-    <!-- Jio requires responses on the asymmetric 3GPP client-side flow. -->
-    <carrier mccmnc="405861" name="Jio India">
+    <!-- Jio requires responses on the asymmetric 3GPP client-side flow across all PLMNs. -->
+    <carrier mno="RJIL_IN" mccmnc="405861" match="any" name="Jio India">
         <string
             name="udp_response_flow_policy"
             value="PROTECTED_CLIENT" />
